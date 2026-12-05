@@ -90,7 +90,7 @@ const DropArt = () => (
 );
 
 const USE_MOCK = false;
-const HOSTED_MAX_SIDE = 2600;
+const HOSTED_MAX_SIDE = 3000;
 const MAX_SIDE = import.meta.env.DEV ? 0 : HOSTED_MAX_SIDE;
 const IS_HOSTED = import.meta.env.VITE_HOSTED === "true";
 
@@ -210,11 +210,7 @@ function confirmable(it) {
 }
 
 function sameCorners(a, b) {
-  return (
-    !!a &&
-    !!b &&
-    a.every((p, i) => p[0] === b[i][0] && p[1] === b[i][1])
-  );
+  return !!a && !!b && a.every((p, i) => p[0] === b[i][0] && p[1] === b[i][1]);
 }
 
 // Homography mapping each `from` point onto the matching `to` point.
@@ -1921,8 +1917,8 @@ export default function VertexScanner() {
                       />
                       <p className="vx-state-t">Corners don't form a page</p>
                       <p className="vx-state-d">
-                        Move the handles so the outline doesn't cross itself
-                        and covers the page.
+                        Move the handles so the outline doesn't cross itself and
+                        covers the page.
                       </p>
                     </div>
                   )}
@@ -2054,7 +2050,10 @@ export default function VertexScanner() {
                 {phase === "review" && pendingCount > 0 && (
                   <button className="vx-btn vx-btn-secondary" onClick={scanAll}>
                     <ScanLine size={16} strokeWidth={2} />
-                    Scan {pendingCount > 1 ? `${pendingCount} new pages` : "new page"}
+                    Scan{" "}
+                    {pendingCount > 1
+                      ? `${pendingCount} new pages`
+                      : "new page"}
                   </button>
                 )}
                 {phase === "review" && reviewCount > 1 && (
