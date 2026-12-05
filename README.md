@@ -38,7 +38,7 @@ It comes in two forms:
 **[vertex.ademyahmadi.com](https://vertex.ademyahmadi.com)**
 
 > [!IMPORTANT]
-> The demo scans **entirely in your browser** — photos never leave your device. To stay fast on phones it uses a **lightweight detection model** and **scales large images down to 1800px**. For best results, photograph the page against a plain, uncluttered background. For **full-resolution scans and the most accurate model**, install the [CLI](#cli) — it runs the full pipeline locally with no size limits.
+> The demo scans **entirely in your browser** — photos never leave your device. To stay fast on phones it uses a **lightweight detection model** and **scales large images down to 3000px**. For best results, photograph the page against a plain, uncluttered background. For **full-resolution scans and the most accurate model**, install the [CLI](#cli) — it runs the full pipeline locally with no size limits.
 
 ## Features
 
