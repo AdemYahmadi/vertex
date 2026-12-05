@@ -90,7 +90,7 @@ const DropArt = () => (
 );
 
 const USE_MOCK = false;
-const HOSTED_MAX_SIDE = 1800;
+const HOSTED_MAX_SIDE = 2600;
 const MAX_SIDE = import.meta.env.DEV ? 0 : HOSTED_MAX_SIDE;
 const IS_HOSTED = import.meta.env.VITE_HOSTED === "true";
 
