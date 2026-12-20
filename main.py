@@ -7,8 +7,14 @@ import img2pdf
 
 from src.processor import DocumentProcessor
 from src.utils.io import load_image
+from src.utils.ocr import OcrUnavailable, jpeg_to_searchable_pdf
 
 IMAGE_EXTS = (".jpg", ".jpeg", ".png")
+OCR_INSTALL_HINT = (
+    "Install Tesseract with German and English data "
+    "(macOS: brew install tesseract tesseract-lang; "
+    "Debian/Ubuntu: apt install tesseract-ocr tesseract-ocr-deu)."
+)
 
 
 def collect_inputs(paths):
@@ -29,6 +35,27 @@ def collect_inputs(paths):
             unique.append(f)
     unique.sort()
     return unique
+
+
+class PdfWriter:
+    def __init__(self):
+        self.ocr = True
+        self.warned = False
+
+    def convert(self, jpeg: bytes) -> bytes:
+        if self.ocr:
+            try:
+                pdf, missing = jpeg_to_searchable_pdf(jpeg)
+                if missing and not self.warned:
+                    self.warned = True
+                    print(f"{missing[0]}. Text recognition may be less accurate. {OCR_INSTALL_HINT}")
+                return pdf
+            except OcrUnavailable as e:
+                self.ocr = False
+                print(f"{e} PDFs will not have selectable text. {OCR_INSTALL_HINT}")
+            except Exception as e:
+                print(f"Text recognition failed, saving without selectable text: {e}")
+        return img2pdf.convert(jpeg)
 
 
 def main():
@@ -55,6 +82,7 @@ def main():
         return
 
     processor = DocumentProcessor()
+    writer = PdfWriter()
     print(f"Processing {len(input_files)} image(s)...")
 
     ok_count = 0
@@ -68,7 +96,7 @@ def main():
             base = os.path.splitext(os.path.basename(input_path))[0]
             out_path = os.path.join(output_dir, f"{base}.pdf")
             with open(out_path, "wb") as f:
-                f.write(img2pdf.convert(cv2.imencode(".jpg", result)[1].tobytes()))
+                f.write(writer.convert(cv2.imencode(".jpg", result)[1].tobytes()))
             print(f"Saved: {out_path}")
             ok_count += 1
         except ValueError:
