@@ -47,6 +47,7 @@ It comes in two forms:
 - **Corner review** (web app) — check the detected corners, drag any of them to fix the crop with a live preview, then confirm
 - **Illumination normalization** — evens out shadows and bright spots for a uniform page
 - **Scanner-style enhancement** — pure-white background, crisp ink, and sharpened edges
+- **Selectable text** (web app) — exported PDFs include an invisible text layer recognized in the browser (German and English), so you can search, select and copy the text
 
 ## How It Works
 
