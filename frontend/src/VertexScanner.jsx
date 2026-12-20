@@ -20,6 +20,8 @@ import {
   ArrowRight,
   Undo2,
 } from "lucide-react";
+import { recognizeWords, releaseOcr } from "./ocr.js";
+import { buildPdf } from "./pdf.js";
 
 const GitHubIcon = ({ size = 14 }) => (
   <svg
@@ -710,72 +712,23 @@ async function encodeJpeg(blob, rotation = 0) {
   const raw = atob(canvas.toDataURL("image/jpeg", 0.92).split(",")[1]);
   const jpeg = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) jpeg[i] = raw.charCodeAt(i) & 0xff;
-  return { jpeg, W, H };
+  let words = [];
+  try {
+    words = await recognizeWords(canvas, jpeg);
+  } catch (err) {
+    console.error("Text recognition failed:", err);
+  }
+  canvas.width = canvas.height = 0;
+  return { jpeg, W, H, words };
 }
 
-async function imagesToPdfBlob(items) {
+async function imagesToPdfBlob(items, onPage) {
   const pages = [];
-  for (const it of items)
+  for (const it of items) {
+    onPage?.();
     pages.push(await encodeJpeg(it.resultBlob, it.rotation));
-  const N = pages.length,
-    parts = [],
-    off = [];
-  let len = 0;
-  const toBytes = (s) => {
-    const a = new Uint8Array(s.length);
-    for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) & 0xff;
-    return a;
-  };
-  const push = (b) => {
-    parts.push(b);
-    len += b.length;
-  };
-  const pushStr = (s) => push(toBytes(s));
-  const begin = (n) => {
-    off[n] = len;
-  };
-  pushStr("%PDF-1.4\n");
-  begin(1);
-  pushStr("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-  const kids = pages.map((_, i) => `${3 + i * 3} 0 R`).join(" ");
-  begin(2);
-  pushStr(`2 0 obj\n<< /Type /Pages /Kids [${kids}] /Count ${N} >>\nendobj\n`);
-  pages.forEach((pg, i) => {
-    const pageN = 3 + i * 3,
-      imgN = 4 + i * 3,
-      contN = 5 + i * 3;
-    begin(pageN);
-    pushStr(
-      `${pageN} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pg.W} ${pg.H}] /Resources << /XObject << /Im0 ${imgN} 0 R >> >> /Contents ${contN} 0 R >>\nendobj\n`,
-    );
-    begin(imgN);
-    pushStr(
-      `${imgN} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${pg.W} /Height ${pg.H} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${pg.jpeg.length} >>\nstream\n`,
-    );
-    push(pg.jpeg);
-    pushStr("\nendstream\nendobj\n");
-    const content = `q ${pg.W} 0 0 ${pg.H} 0 0 cm /Im0 Do Q`;
-    begin(contN);
-    pushStr(
-      `${contN} 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n`,
-    );
-  });
-  const totalObjs = 2 + N * 3,
-    xrefStart = len;
-  let xref = `xref\n0 ${totalObjs + 1}\n0000000000 65535 f \n`;
-  for (let n = 1; n <= totalObjs; n++)
-    xref += String(off[n]).padStart(10, "0") + " 00000 n \n";
-  pushStr(xref);
-  pushStr(
-    `trailer\n<< /Size ${totalObjs + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF`,
-  );
-  const out = new Uint8Array(len);
-  let o = 0;
-  for (const p of parts) {
-    out.set(p, o);
-    o += p.length;
   }
-  return new Blob([out], { type: "application/pdf" });
+  return new Blob([buildPdf(pages)], { type: "application/pdf" });
 }
 
 function saveBlob(blob, name) {
@@ -894,7 +847,7 @@ const HOW = [
   {
     icon: Download,
     t: "Download",
-    d: "Get one combined PDF, or separate PDFs in a single .zip.",
+    d: "Get one combined PDF with selectable text, or separate PDFs in a single .zip.",
   },
 ];
 
@@ -921,6 +874,7 @@ export default function VertexScanner() {
   const [processing, setProcessing] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [downloadNote, setDownloadNote] = useState("");
   const [exportMode, setExportMode] = useState("merged");
   const [selectedId, setSelectedId] = useState(null);
   const [rescanTick, setRescanTick] = useState(0);
@@ -1298,13 +1252,24 @@ export default function VertexScanner() {
     );
   }, []);
 
+  const pageCounter = useCallback((total) => {
+    let n = 0;
+    return () => {
+      n += 1;
+      setDownloadNote(
+        total > 1 ? `Reading text ${n} of ${total}…` : "Reading text…",
+      );
+    };
+  }, []);
+
   const downloadAll = useCallback(async () => {
     const done = items.filter((i) => i.state === "done" && i.resultBlob);
     if (!done.length) return;
     setDownloading(true);
+    const onPage = pageCounter(done.length);
     try {
       if (done.length === 1) {
-        const pdf = await imagesToPdfBlob([done[0]]);
+        const pdf = await imagesToPdfBlob([done[0]], onPage);
         saveBlob(pdf, `${done[0].name.replace(/\.[^.]+$/, "")}.pdf`);
         return;
       }
@@ -1314,23 +1279,26 @@ export default function VertexScanner() {
         String(d.getMonth() + 1).padStart(2, "0"),
         String(d.getDate()).padStart(2, "0"),
       ].join("-");
-      const pdf = await imagesToPdfBlob(done);
+      const pdf = await imagesToPdfBlob(done, onPage);
       saveBlob(pdf, `vertex-scan-${date}.pdf`);
     } finally {
+      await releaseOcr();
       setDownloading(false);
+      setDownloadNote("");
     }
-  }, [items]);
+  }, [items, pageCounter]);
 
   const downloadSeparate = useCallback(async () => {
     const done = items.filter((i) => i.state === "done" && i.resultBlob);
     if (done.length < 2) return;
     setDownloading(true);
+    const onPage = pageCounter(done.length);
     try {
       const folder = "vertex-scans",
         files = [];
       for (let i = 0; i < done.length; i++) {
         const it = done[i];
-        const pdf = await imagesToPdfBlob([it]);
+        const pdf = await imagesToPdfBlob([it], onPage);
         const bytes = new Uint8Array(await pdf.arrayBuffer());
         files.push({
           name: `${folder}/${String(i + 1).padStart(2, "0")}-${it.name.replace(/\.[^.]+$/, "")}.pdf`,
@@ -1339,9 +1307,11 @@ export default function VertexScanner() {
       }
       saveBlob(makeZip(files), `${folder}.zip`);
     } finally {
+      await releaseOcr();
       setDownloading(false);
+      setDownloadNote("");
     }
-  }, [items]);
+  }, [items, pageCounter]);
 
   const reset = useCallback(() => {
     spins.current.clear();
@@ -2269,7 +2239,7 @@ export default function VertexScanner() {
                     )}
                     <span>
                       {downloading
-                        ? "Preparing…"
+                        ? downloadNote || "Preparing…"
                         : exportSeparate
                           ? "Download ZIP"
                           : "Download PDF"}
