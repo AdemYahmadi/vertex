@@ -248,102 +248,128 @@ function trimBackground(
   return trimmed;
 }
 
-// numpy float32 -> uint8 casts truncate toward zero.
-const f32 = Math.fround;
+const BLACK = 55,
+  WHITE = 215,
+  FLOOR = 22;
+const INK_GAMMA = 2.5;
+const COLOR_WHITE = 210,
+  COLOR_GAMMA = 1.2;
+const COLOR_GAIN = 1.6;
+const COOL_SHADE = 0.25;
+const DETAIL = 0.25;
+const STROKE = 0.2;
 
-export function enhanceDocument(cv, input, trim = true) {
-  const image = trim ? trimBackground(cv, input) : input.clone();
-  const w = image.cols,
-    h = image.rows,
-    n = w * h;
-
-  const gray = new cv.Mat();
-  cv.cvtColor(image, gray, cv.COLOR_BGR2GRAY);
-
-  // Background estimate on a quarter-size copy.
+function flattenIllumination(cv, image) {
   const small = new cv.Mat();
-  cv.resize(gray, small, new cv.Size(0, 0), 0.25, 0.25, cv.INTER_LINEAR);
+  cv.resize(image, small, new cv.Size(0, 0), 0.25, 0.25, cv.INTER_AREA);
   const kernel = cv.getStructuringElement(
     cv.MORPH_ELLIPSE,
     new cv.Size(15, 15),
   );
   const dilated = new cv.Mat();
-  cv.morphologyEx(small, dilated, cv.MORPH_DILATE, kernel);
+  cv.dilate(small, dilated, kernel);
   small.delete();
   kernel.delete();
-  const blurredBg = new cv.Mat();
-  cv.medianBlur(dilated, blurredBg, 21);
+  const blurred = new cv.Mat();
+  cv.medianBlur(dilated, blurred, 21);
   dilated.delete();
   const bg = new cv.Mat();
-  cv.resize(blurredBg, bg, new cv.Size(w, h), 0, 0, cv.INTER_LINEAR);
-  blurredBg.delete();
-
-  const normMat = new cv.Mat();
-  cv.divide(gray, bg, normMat, 255);
+  cv.resize(
+    blurred,
+    bg,
+    new cv.Size(image.cols, image.rows),
+    0,
+    0,
+    cv.INTER_LINEAR,
+  );
+  blurred.delete();
+  const flat = new cv.Mat();
+  cv.divide(image, bg, flat, 255);
   bg.delete();
-  const out = new cv.Mat(h, w, cv.CV_8UC3);
+  return flat;
+}
 
-  // Typed-array views into the wasm heap go stale whenever OpenCV allocates
-  // (the heap can grow), so take them only after the Mats above exist.
-  const norm = normMat.data;
-  const g = gray.data;
-  const src = image.data;
-  let dst = out.data;
+function smoothstep(x, lo, hi) {
+  const u = Math.min(1, Math.max(0, (x - lo) / (hi - lo)));
+  return u * u * (3 - 2 * u);
+}
 
-  // Levels: black point 25, white point 200, then whiten paper.
-  const blackPt = 25,
-    whitePt = 200;
-  const span = f32(255 / (whitePt - blackPt));
-  const paper = new Uint8Array(n);
-  for (let i = 0; i < n; i++) {
-    let v = f32(f32(norm[i] - blackPt) * span);
-    v = v < 0 ? 0 : v > 255 ? 255 : v;
-    v = Math.trunc(v);
-    if (v > 210) {
-      paper[i] = 1;
-      v = 255;
+function tone(cv, flat) {
+  const out = new cv.Mat(flat.rows, flat.cols, cv.CV_8UC3);
+  const src = flat.data;
+  const dst = out.data;
+  const x = [0, 0, 0];
+  for (let i = 0; i < src.length; i += 3) {
+    x[0] = src[i];
+    x[1] = src[i + 1];
+    x[2] = src[i + 2];
+    const luma = x[0] * 0.114 + x[1] * 0.587 + x[2] * 0.299;
+    const peak = Math.max(x[0], x[1], x[2]);
+    const chroma = peak - Math.min(x[0], x[1], x[2]);
+    if (luma >= WHITE && chroma < 60) {
+      dst[i] = dst[i + 1] = dst[i + 2] = 255;
+      continue;
     }
-    norm[i] = v;
-  }
-
-  // Apply the gray-level gain to each color channel.
-  for (let i = 0; i < n; i++) {
-    const gain = f32(norm[i] / (g[i] < 1 ? 1 : g[i]));
+    const u = Math.min(1, Math.max(0, (luma - BLACK) / (WHITE - BLACK)));
+    const grey = u >= 1 ? 255 : FLOOR + (255 - FLOOR) * u ** INK_GAMMA;
+    let value = 255 * Math.min(1, peak / COLOR_WHITE) ** COLOR_GAMMA;
+    value *= 1 - COOL_SHADE * Math.min(1, Math.max(0, (peak - x[2]) / 60));
+    const mix = smoothstep(chroma, 20, 60) * (1 - smoothstep(luma, 180, WHITE));
     for (let c = 0; c < 3; c++) {
-      let v = f32(src[i * 3 + c] * gain);
-      dst[i * 3 + c] = v > 255 ? 255 : Math.trunc(v);
+      let v = grey + (x[c] - luma);
+      v += (value - (peak - x[c]) * COLOR_GAIN - v) * mix;
+      dst[i + c] = v <= 0 ? 0 : v >= 255 ? 255 : Math.trunc(v);
     }
   }
-  gray.delete();
-  normMat.delete();
+  return out;
+}
+
+export function enhanceDocument(cv, input, trim = true) {
+  const image = trim ? trimBackground(cv, input) : input.clone();
+  const flat = flattenIllumination(cv, image);
   image.delete();
+  const sigma = Math.max(flat.rows, flat.cols) / 1450;
 
-  // Saturation boost.
-  const hsv = new cv.Mat();
-  cv.cvtColor(out, hsv, cv.COLOR_BGR2HSV);
-  const hp = hsv.data;
-  for (let i = 0; i < n; i++) {
-    const s = f32(hp[i * 3 + 1] * f32(1.35));
-    hp[i * 3 + 1] = s > 255 ? 255 : Math.trunc(s);
-  }
-  cv.cvtColor(hsv, out, cv.COLOR_HSV2BGR);
-  hsv.delete();
-  dst = out.data;
-  for (let i = 0; i < n; i++) {
-    if (paper[i]) dst[i * 3] = dst[i * 3 + 1] = dst[i * 3 + 2] = 255;
-  }
+  const ycc = new cv.Mat();
+  cv.cvtColor(flat, ycc, cv.COLOR_BGR2YCrCb);
+  flat.delete();
+  const planes = new cv.MatVector();
+  cv.split(ycc, planes);
+  const y = planes.get(0);
+  const cr = planes.get(1);
+  const cb = planes.get(2);
+  const chromaSize = new cv.Size(0, 0);
+  cv.GaussianBlur(cr, cr, chromaSize, sigma * 1.25);
+  cv.GaussianBlur(cb, cb, chromaSize, sigma * 1.25);
 
-  // Unsharp mask, then edge-preserving smoothing.
-  const blur = new cv.Mat();
-  cv.GaussianBlur(out, blur, new cv.Size(0, 0), 1.2);
-  const sharp = new cv.Mat();
-  cv.addWeighted(out, 1.6, blur, -0.6, 0, sharp);
-  blur.delete();
-  out.delete();
-  const result = new cv.Mat();
-  cv.bilateralFilter(sharp, result, 5, 25, 25);
-  sharp.delete();
-  return result;
+  const blurY = new cv.Mat();
+  cv.GaussianBlur(y, blurY, new cv.Size(0, 0), sigma);
+  cv.addWeighted(y, 1 + DETAIL, blurY, -DETAIL, 0, y);
+  blurY.delete();
+  const kernel = cv.Mat.ones(3, 3, cv.CV_8U);
+  const bold = new cv.Mat();
+  cv.erode(y, bold, kernel);
+  kernel.delete();
+  cv.addWeighted(y, 1 - STROKE, bold, STROKE, 0, y);
+  bold.delete();
+
+  const merged = new cv.MatVector();
+  merged.push_back(y);
+  merged.push_back(cr);
+  merged.push_back(cb);
+  cv.merge(merged, ycc);
+  merged.delete();
+  y.delete();
+  cr.delete();
+  cb.delete();
+  planes.delete();
+  const smooth = new cv.Mat();
+  cv.cvtColor(ycc, smooth, cv.COLOR_YCrCb2BGR);
+  ycc.delete();
+
+  const out = tone(cv, smooth);
+  smooth.delete();
+  return out;
 }
 
 // ---------------------------------------------------------------------------
