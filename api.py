@@ -22,7 +22,7 @@ cv2.setNumThreads(1)
 ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "*").split(",")
 MAX_UPLOAD_MB = float(os.getenv("MAX_UPLOAD_MB", "15"))
 MAX_UPLOAD_BYTES = int(MAX_UPLOAD_MB * 1024 * 1024)
-MAX_IMAGE_SIDE = int(os.getenv("MAX_IMAGE_SIDE", "0"))
+MAX_IMAGE_SIDE = int(os.getenv("MAX_IMAGE_SIDE", "3000"))
 ALLOWED_TYPES = {"image/jpeg", "image/png"}
 
 processor: DocumentProcessor | None = None
@@ -70,6 +70,24 @@ def health():
     )
 
 
+def decode_image(data: bytes, content_type: str) -> np.ndarray | None:
+    buf = np.frombuffer(data, np.uint8)
+    if content_type != "image/png":
+        return cv2.imdecode(buf, cv2.IMREAD_COLOR)
+    img = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
+    if img is None:
+        return None
+    if img.dtype != np.uint8:
+        img = (img / 257).astype(np.uint8)
+    if img.ndim == 2:
+        return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    if img.shape[2] == 4:
+        alpha = img[:, :, 3:].astype(np.float32) / 255.0
+        bgr = img[:, :, :3].astype(np.float32) * alpha + 255.0 * (1.0 - alpha)
+        return np.round(bgr).astype(np.uint8)
+    return img
+
+
 async def read_upload(file: UploadFile) -> np.ndarray:
     if processor is None:
         raise HTTPException(503, "Service is still starting up. Try again shortly.")
@@ -82,7 +100,7 @@ async def read_upload(file: UploadFile) -> np.ndarray:
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(413, f"Image too large. Limit is {MAX_UPLOAD_MB:.0f} MB.")
 
-    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    img = decode_image(data, file.content_type)
     del data
 
     if img is None:
@@ -92,7 +110,9 @@ async def read_upload(file: UploadFile) -> np.ndarray:
     if MAX_IMAGE_SIDE and max(h, w) > MAX_IMAGE_SIDE:
         scale = MAX_IMAGE_SIDE / max(h, w)
         img = cv2.resize(
-            img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA
+            img,
+            (max(1, round(w * scale)), max(1, round(h * scale))),
+            interpolation=cv2.INTER_AREA,
         )
     return img
 
