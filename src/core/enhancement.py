@@ -30,48 +30,81 @@ def _trim_background(
     return image[top : h - bottom, left : w - right]
 
 
+BLACK, WHITE, FLOOR = 55.0, 215.0, 22.0
+INK_GAMMA = 2.5
+COLOR_WHITE, COLOR_GAMMA = 210.0, 1.2
+COLOR_GAIN = 1.6
+COOL_SHADE = 0.25
+TARGET_SIDE = 3500
+DETAIL = 0.25
+STROKE = 0.2
+
+
+def _flatten_illumination(image: np.ndarray) -> np.ndarray:
+    h, w = image.shape[:2]
+    small = cv2.resize(image, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+    bg = cv2.medianBlur(cv2.dilate(small, kernel), 21)
+    bg = cv2.resize(bg, (w, h))
+    return cv2.divide(image, bg, scale=255)
+
+
+def _smoothstep(x: np.ndarray, lo: float, hi: float) -> np.ndarray:
+    u = np.clip((x - lo) / (hi - lo), 0, 1)
+    return u * u * (3 - 2 * u)
+
+
+def _tone(image: np.ndarray) -> np.ndarray:
+    x = image.astype(np.float32)
+    luma = x @ np.array([0.114, 0.587, 0.299], dtype=np.float32)
+    peak = x.max(axis=2)
+    chroma = peak - x.min(axis=2)
+
+    u = np.clip((luma - BLACK) / (WHITE - BLACK), 0, 1)
+    grey = np.where(u >= 1, 255, FLOOR + (255 - FLOOR) * u**INK_GAMMA)
+    out = grey[:, :, None] + (x - luma[:, :, None])
+
+    value = 255 * np.clip(peak / COLOR_WHITE, 0, 1) ** COLOR_GAMMA
+    cool = np.clip((peak - x[:, :, 2]) / 60, 0, 1)
+    value *= 1 - COOL_SHADE * cool
+    colored = value[:, :, None] - (peak[:, :, None] - x) * COLOR_GAIN
+
+    mix = (_smoothstep(chroma, 20, 60) * (1 - _smoothstep(luma, 180, WHITE)))[:, :, None]
+    out += (colored - out) * mix
+    out[(luma >= WHITE) & (chroma < 60)] = 255
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
 def enhance_document(image: np.ndarray, trim: bool = True) -> np.ndarray:
     if len(image.shape) != 3:
         raise ValueError("This function requires a color BGR image.")
     if trim:
         image = _trim_background(image)
 
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    small = cv2.resize(gray, None, fx=0.25, fy=0.25)
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
-    bg = cv2.morphologyEx(small, cv2.MORPH_DILATE, kernel)
-    bg = cv2.medianBlur(bg, 21)
-    bg = cv2.resize(bg, (gray.shape[1], gray.shape[0]))
-    norm = cv2.divide(gray, bg, scale=255)
+    flat = _flatten_illumination(image)
 
-    norm = norm.astype(np.float32)
-    black_pt, white_pt = 25, 200
-    span = 255.0 / (white_pt - black_pt)
-    
-    norm -= black_pt
-    norm *= span
-    np.clip(norm, 0, 255, out=norm)
-    norm = norm.astype(np.uint8)
+    scale = min(2.0, max(1.0, TARGET_SIDE / max(flat.shape[:2])))
+    if scale > 1:
+        flat = cv2.resize(flat, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    sigma = max(flat.shape[:2]) / 1450
 
-    paper = norm > 210
-    norm[paper] = 255
+    ycc = cv2.cvtColor(flat, cv2.COLOR_BGR2YCrCb)
+    del flat
+    ycc[:, :, 1:] = cv2.GaussianBlur(ycc[:, :, 1:], (0, 0), sigma * 1.25)
+    y = ycc[:, :, 0]
+    ycc[:, :, 0] = cv2.addWeighted(
+        y, 1 + DETAIL, cv2.GaussianBlur(y, (0, 0), sigma), -DETAIL, 0
+    )
+    y = ycc[:, :, 0]
+    bold = cv2.erode(y, np.ones((3, 3), np.uint8))
+    ycc[:, :, 0] = cv2.addWeighted(y, 1 - STROKE, bold, STROKE, 0)
+    del bold
+    flat = cv2.cvtColor(ycc, cv2.COLOR_YCrCb2BGR)
+    del ycc, y
 
-    src = np.where(gray < 1, 1, gray).astype(np.float32)
-    gain = (norm.astype(np.float32) / src)[:, :, None]
-    del src
+    out = np.empty_like(flat)
+    for y in range(0, flat.shape[0], 256):
+        out[y : y + 256] = _tone(flat[y : y + 256])
+    del flat
 
-    image_f32 = image.astype(np.float32)
-    image_f32 *= gain
-    del gain
-    np.clip(image_f32, 0, 255, out=image_f32)
-    out = image_f32.astype(np.uint8)
-    del image_f32, image
-
-    hsv = cv2.cvtColor(out, cv2.COLOR_BGR2HSV).astype(np.float32)
-    hsv[:, :, 1] = np.clip(hsv[:, :, 1] * 1.35, 0, 255)
-    out = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
-    out[paper] = (255, 255, 255)
-
-    blur = cv2.GaussianBlur(out, (0, 0), 1.2)
-    out = cv2.addWeighted(out, 1.6, blur, -0.6, 0)
-    return cv2.bilateralFilter(out, d=5, sigmaColor=25, sigmaSpace=25)
+    return out
