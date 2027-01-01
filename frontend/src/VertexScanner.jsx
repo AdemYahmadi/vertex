@@ -92,8 +92,8 @@ const DropArt = () => (
 
 const USE_MOCK = false;
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000/scan";
-const HOSTED_MAX_SIDE = 1800;
-const MAX_SIDE = import.meta.env.DEV ? 0 : HOSTED_MAX_SIDE;
+const HOSTED_MAX_SIDE = 3000;
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 const IS_HOSTED = import.meta.env.VITE_HOSTED === "true";
 
 const apiPath = (path) => {
@@ -161,6 +161,8 @@ async function downscale(file, maxSide) {
     const ctx = canvas.getContext("2d");
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, 0, 0, w, h);
     const blob = await new Promise((res) =>
       canvas.toBlob(res, "image/jpeg", 0.92),
@@ -179,7 +181,13 @@ async function downscale(file, maxSide) {
 const uploads = new WeakMap();
 
 function prepareUpload(file) {
-  if (!uploads.has(file)) uploads.set(file, downscale(file, MAX_SIDE));
+  if (!uploads.has(file))
+    uploads.set(
+      file,
+      file.size > MAX_UPLOAD_BYTES
+        ? downscale(file, HOSTED_MAX_SIDE)
+        : Promise.resolve(file),
+    );
   return uploads.get(file);
 }
 
